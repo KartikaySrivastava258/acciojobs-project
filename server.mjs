@@ -1,0 +1,310 @@
+import { start, turn, finish, log, tick, isStop } from "./agent.mjs";
+import { client, digest } from "./tms.mjs";
+import { html } from "./ui.mjs";
+const enc = new TextEncoder();
+const json = (obj, status = 200) =>
+  Response.json(obj, { status, headers: { "Cache-Control": "no-store" } });
+const replies = (c, n = 0) =>
+  c.events
+    .slice(n)
+    .filter((x) => x.who === "agent")
+    .map(({ text }) => ({ text }));
+const fail = (status = 400) => json({ error: "Request unavailable" }, status);
+async function vault(secret) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    await crypto.subtle.digest("SHA-256", enc.encode(secret)),
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"],
+  );
+  return {
+    async seal(c) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const bytes = new Uint8Array(
+        await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv },
+          key,
+          enc.encode(JSON.stringify(c)),
+        ),
+      );
+      return (
+        btoa(String.fromCharCode(...iv)) +
+        btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""))
+      );
+    },
+    async open(s) {
+      const a = Uint8Array.from(atob(s), (v) => v.charCodeAt(0));
+      return JSON.parse(
+        new TextDecoder().decode(
+          await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: a.slice(0, 12) },
+            key,
+            a.slice(12),
+          ),
+        ),
+      );
+    },
+  };
+}
+async function route(req, env) {
+  const path = new URL(req.url).pathname;
+  if (path === "/")
+    return new Response(html, {
+      headers: {
+        "Content-Type": "text/html;charset=UTF-8",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  if (
+    !env.VAULT ||
+    req.method !== "POST" ||
+    !req.headers.get("content-type")?.includes("application/json")
+  )
+    return fail(404);
+  const raw = await req.text();
+  if (raw.length > 5000) return fail(413);
+  const b = JSON.parse(raw),
+    db = env.DB,
+    v = await vault(env.VAULT);
+  const evaluation = path.startsWith("/api/eval/conversations");
+  if (evaluation && env.ENABLE_EVAL !== "1") return fail(404);
+  const live = b.live === true;
+  let scope = evaluation
+    ? "eval"
+    : live
+      ? await digest("pilot:" + b.key)
+      : await digest("demo:" + b.session);
+  if (
+    !evaluation &&
+    (!/^[a-f0-9-]{36}$/.test(b.session) ||
+      (live && (typeof b.key !== "string" || !b.key)))
+  )
+    return fail(403);
+  const sql = (q, ...args) => db.prepare(q).bind(...args);
+  async function insert(x, key, group, read = true) {
+    const id = await digest(
+      env.VAULT + JSON.stringify([group, key, x.ndr_id, x.awb]),
+    );
+    const c = { ...start(x), id, key };
+    await sql(
+      "INSERT OR IGNORE INTO desk(id,scope,body,due) VALUES(?,?,?,?)",
+      id,
+      group,
+      await v.seal(c),
+      Date.now() + 900000,
+    ).run();
+    if (!read) return;
+    return v.open(
+      (await sql("SELECT body FROM desk WHERE id=?", id).first()).body,
+    );
+  }
+  if (path === "/api/eval/conversations") {
+    if (
+      !/^[\w-]{3,80}$/.test(b.awb) ||
+      typeof b.tms_api_key !== "string" ||
+      !b.tms_api_key
+    )
+      return fail();
+    scope = await digest("pilot:" + b.tms_api_key);
+    const t = client(b.tms_api_key, db);
+    const x = (await t.call("ndr?awb=" + encodeURIComponent(b.awb))).data.find(
+      (x) => x.awb === b.awb,
+    );
+    if (!x) return fail(404);
+    const c = await insert(x, b.tms_api_key, scope);
+    return json({
+      conversation_id: c.id,
+      messages: c.status === "Muted" ? [] : replies(c).slice(0, 1),
+    });
+  }
+  if (path === "/api/import" && live) {
+    const { value } = await client(b.key, db)
+      .pages(Number(b.page) || 1)
+      .next();
+    for (const x of value.data) await insert(x, b.key, scope, false);
+    return json({ next: value.next_page });
+  }
+  if (path === "/api/demo" && !live) {
+    const codes = [
+      "CUSTOMER_NOT_REACHABLE",
+      "ADDRESS_ISSUE",
+      "COD_NOT_READY",
+      "CUSTOMER_REFUSED",
+      "FUTURE_DELIVERY_REQUESTED",
+    ];
+    const i = Number(b.index) || 0;
+    if (!codes[i]) return fail();
+    const c = await insert(
+      {
+        awb: "DEMO-" + crypto.randomUUID().slice(0, 6).toUpperCase(),
+        brand: ["Wakefit", "Plum", "boAt", "Snitch", "Noise"][i],
+        address: { city: "Bengaluru" },
+        reason_code: codes[i],
+        customer: {
+          preferred_language: ["en", "hinglish", "hi", "ta", "en"][i],
+        },
+      },
+      null,
+      scope,
+    );
+    return json({ id: c.id });
+  }
+  async function change(id, action) {
+    const lease = Date.now() + 240000;
+    const row = await sql(
+      "UPDATE desk SET lease=? WHERE id=? AND scope=? AND lease<? RETURNING body",
+      lease,
+      id,
+      scope,
+      Date.now(),
+    ).first();
+    if (!row) return fail(409);
+    const c = await v.open(row.body),
+      n = c.events.length;
+    async function save(release) {
+      const due =
+        c.status === "Waiting"
+          ? c.created + (c.reminded ? 3600000 : 900000)
+          : c.write
+            ? Date.now() + 60000
+            : null;
+      const r = await sql(
+        "UPDATE desk SET body=?,lease=?,due=? WHERE id=? AND lease=?",
+        await v.seal(c),
+        release ? 0 : lease,
+        due,
+        id,
+        lease,
+      ).run();
+      if (!r.meta.changes) throw Error("Lock");
+    }
+    const t = client(c.key, db, (msg) => log(c, "system", msg));
+    try {
+      const text = typeof b.text === "string" ? b.text.trim() : "";
+      if (action === "tick" && !c.write) {
+        if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) tick(c);
+      } else if (
+        action === "take" &&
+        !c.write &&
+        !["Muted", "Closed", "Synced"].includes(c.status)
+      ) {
+        c.status = "Desk";
+        delete c.pending;
+        log(c, "system", "Operator took over");
+      } else if (
+        action === "operator" &&
+        c.status === "Desk" &&
+        !c.write &&
+        text &&
+        !/refund|discount|free|cashback|छूट|मुफ्त|தள்ளுபடி/i.test(text)
+      ) {
+        log(c, "operator", text);
+      } else if (action === "message" && text && (!c.write || isStop(text))) {
+        const p = await turn(
+          c,
+          text,
+          async (pin) =>
+            (
+              await client(c.key || env.TMS_KEY, db, (msg) =>
+                log(c, "system", msg),
+              ).call("pincodes/" + pin)
+            ).serviceable,
+        );
+        if (p) {
+          c.write = { ...p, id: await digest(c.id + JSON.stringify(p)) };
+          log(
+            c,
+            "system",
+            "Prepared · " + p.path + " · " + c.write.id.slice(0, 10),
+          );
+          await save(false);
+        }
+      }
+      if (c.write) {
+        const p = c.write;
+        if (c.key)
+          await t.call(
+            "shipments/" + encodeURIComponent(c.awb) + "/" + p.path,
+            p,
+          );
+        else {
+          const accepted = new Set();
+          let first = true;
+          const simulation = client(
+            "demo",
+            null,
+            (msg) => log(c, "system", "Simulation · " + msg),
+            async (_, opts) => {
+              accepted.add(opts.headers["Idempotency-Key"]);
+              if (first) {
+                first = false;
+                throw Error("drop acknowledgement");
+              }
+              return Response.json({ ok: true });
+            },
+          );
+          await simulation.call(p.path, p);
+          log(
+            c,
+            "system",
+            "Simulation · " + accepted.size + " distinct write key",
+          );
+        }
+        finish(c, p);
+        delete c.write;
+      }
+    } catch (e) {
+      if (c.status !== "Muted") c.status = "Review";
+      log(c, "system", "Unverified · needs review");
+      if (e.message.startsWith("Rejected") && c.status !== "Muted")
+        delete c.write;
+    }
+    await save(true);
+    return json({ messages: replies(c, n) }, c.write ? 503 : 200);
+  }
+  if (path === "/api/list") {
+    const due = await sql(
+      "SELECT id FROM desk WHERE scope=? AND due<=? LIMIT 5",
+      scope,
+      Date.now(),
+    ).all();
+    for (const x of due.results) await change(x.id, "tick");
+    const rows = await sql(
+      "SELECT id,body FROM desk WHERE scope=? ORDER BY rowid DESC LIMIT 2000",
+      scope,
+    ).all();
+    return json(
+      await Promise.all(
+        rows.results.map(async (row) => {
+          const { key, write, ...c } = await v.open(row.body);
+          return { ...c, retry: !!write };
+        }),
+      ),
+    );
+  }
+  const m = path.match(
+    /^\/api\/eval\/conversations\/([a-f0-9]{64})\/messages$/,
+  );
+  if (m) {
+    const row = await sql("SELECT scope FROM desk WHERE id=?", m[1]).first();
+    if (!row) return fail(404);
+    scope = row.scope;
+    return change(m[1], "message");
+  }
+  if (
+    path === "/api/action" &&
+    ["message", "operator", "take", "retry"].includes(b.action)
+  )
+    return change(b.id, b.action);
+  return fail(404);
+}
+export default {
+  async fetch(req, env) {
+    try {
+      return await route(req, env);
+    } catch {
+      return fail(502);
+    }
+  },
+};
