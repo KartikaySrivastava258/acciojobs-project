@@ -223,11 +223,7 @@ async function route(req, env) {
       }
       if (c.write) {
         const p = c.write;
-        if (c.key)
-          await t.call(
-            "shipments/" + encodeURIComponent(c.awb) + "/" + p.path,
-            p,
-          );
+        if (c.key) await t.write(c.awb, p);
         else {
           const accepted = new Set();
           let first = true;

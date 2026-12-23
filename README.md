@@ -40,3 +40,5 @@ The integration test uses in-memory SQLite and a fake TMS by default. Setting bo
 ## AI usage log
 
 Dec 22 — OpenAI Codex read the brief and call, proposed the consent workflow, authored the application, tests and documentation, debugged off-topic detection on supplied examples, tested sandbox failure handling and published the pilot. The runtime sends no prompts to an external model. Review the implementation and competition disclosure rules before signing any authorship declaration.
+
+Dec 23 — OpenAI Codex added shipment reconciliation and synthetic failure tests. After five unacknowledged reattempt calls, Relay reads the shipment through the same rate limiter. Only a matching AWB, scheduled status, date and slot confirm the desired state. A mismatch or unavailable read keeps the original operation pending for review. Matching state does not prove which actor scheduled it. Other actions still require a direct acknowledgement.

@@ -55,3 +55,68 @@ test("lost acknowledgement, rate limit and 500 preserve one operation", async ()
   assert.equal(count, 4);
   assert.deepEqual([...seen], ["one"]);
 });
+
+const booking = {
+  path: "reattempt",
+  id: "synthetic-operation",
+  body: { date: "2026-12-24", slot: "evening" },
+};
+const scheduled = {
+  awb: "TEST01",
+  status: "REATTEMPT_SCHEDULED",
+  next_attempt: booking.body,
+};
+
+function lostReplies(snapshot) {
+  const attempts = [], reads = [], trace = [];
+  const t = client("test", null, (event) => trace.push(event), async (url, opts) => {
+    if (opts.method === "POST") {
+      attempts.push([opts.headers["Idempotency-Key"], opts.body]);
+      throw Error("ack lost");
+    }
+    reads.push(url);
+    return Response.json(snapshot);
+  }, async () => {});
+  return { t, attempts, reads, trace };
+}
+
+test("lost acknowledgements reconcile one exact shipment booking", async () => {
+  const { t, attempts, reads, trace } = lostReplies(scheduled);
+  await t.write("TEST01", booking);
+  assert.equal(attempts.length, 5);
+  for (const attempt of attempts)
+    assert.deepEqual(attempt, [booking.id, JSON.stringify(booking.body)]);
+  assert.equal(reads.length, 1);
+  assert.ok(reads[0].endsWith("/shipments/TEST01"));
+  assert.match(trace.at(-1), /Verified/);
+});
+
+test("a mismatched shipment, status, day or slot stays unverified", async () => {
+  for (const diff of [
+    { awb: "OTHER" },
+    { status: "NDR" },
+    { next_attempt: null },
+    { next_attempt: { ...booking.body, date: "2026-12-25" } },
+    { next_attempt: { ...booking.body, slot: "morning" } },
+  ]) {
+    const { t } = lostReplies({ ...scheduled, ...diff });
+    await assert.rejects(t.write("TEST01", booking), /Unverified/);
+  }
+});
+
+test("failed read-back cannot discard an ambiguous write as rejected", async () => {
+  const t = client("test", null, () => {}, async (_, opts) =>
+    new Response(null, { status: opts.method === "POST" ? 500 : 404 }),
+    async () => {});
+  await assert.rejects(t.write("TEST01", booking), /Unverified/);
+});
+
+test("explicit write rejection skips recovery and retries", async () => {
+  let calls = 0;
+  const t = client("test", null, () => {}, async () => {
+    calls++;
+    return new Response(null, { status: 422 });
+  });
+  await assert.rejects(t.write("TEST01", booking), /Rejected 422/);
+  assert.equal(calls, 1);
+});

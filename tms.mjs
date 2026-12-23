@@ -66,6 +66,31 @@ export function client(
   }
   return {
     call,
+    async write(awb, op) {
+      const shipment = "shipments/" + encodeURIComponent(awb);
+      try {
+        await call(shipment + "/" + op.path, op);
+      } catch (error) {
+        if (error.message !== "Unverified" || op.path !== "reattempt")
+          throw error;
+
+        // A failed GET says nothing about whether the POST was accepted.
+        // Preserve the original error so the desk retains the pending write.
+        const snapshot = await call(shipment).catch(() => null);
+        const next = snapshot?.next_attempt;
+        if (
+          snapshot?.awb !== awb ||
+          snapshot.status !== "REATTEMPT_SCHEDULED" ||
+          !next ||
+          next.date !== op.body.date ||
+          next.slot !== op.body.slot
+        ) {
+          trace("Read-back inconclusive · retain original operation");
+          throw error;
+        }
+        trace("Verified by shipment read-back · date and slot match");
+      }
+    },
     async *pages(page = 1) {
       while (page) {
         const r = await call("ndr?status=open&per_page=50&page=" + page);
