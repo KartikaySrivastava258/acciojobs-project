@@ -163,7 +163,7 @@ export async function turn(c, input, pin, now = Date.now()) {
     c.lang = "en";
   const reply = (k) => log(c, "agent", say(c, k));
   if (
-    /idiot|hell|useless|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|moron|bastard/.test(
+    /idiot|\bhell\b|useless|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|moron|bastard/.test(
       s,
     )
   ) {
@@ -212,9 +212,15 @@ export async function turn(c, input, pin, now = Date.now()) {
     log(c, "agent", label + " · " + say(c, "confirm"));
   };
   delete c.pending;
+  const { slot, mentioned } = deliverySlot(s);
+  // Remove only time-specific refusals before evaluating return intent.
+  const intent = s.replace(
+    /(?:காலை|மதியம்|மாலை)\s+வேண்டாம்|(?:सुबह|दोपहर|शाम)\s+नहीं चाहिए|(?:subah|dopahar|sha+m)\s+nahi chahiye/gu,
+    "",
+  );
   if (
     /cancel|return|never ordered|didn.?t order|not ordered|don.?t want|refuse|nahi chahiye|wapas|nahi kiya|वापस|नहीं चाहिए|रद्द|नहीं किया|வேண்டாம்|ரத்து|திருப்பி|செய்யவில்லை/.test(
-      s,
+      intent,
     )
   )
     return offer(
@@ -234,13 +240,6 @@ export async function turn(c, input, pin, now = Date.now()) {
       say(c, "prepaid"),
     );
   const d = c.draft;
-  const slot = /morning|subah|सुबह|காலை/.test(s)
-    ? "morning"
-    : /afternoon|dopahar|दोपहर|மதிய/.test(s)
-      ? "afternoon"
-      : /evening|sha+m|शाम|மாலை/.test(s)
-        ? "evening"
-        : null;
   const offset = /day after tomorrow|parso|परस|நாளை மறுநாள்/.test(s)
     ? 2
     : /tomorrow|tmrw|\bkal\b|कल|நாளை/.test(s)
@@ -253,7 +252,8 @@ export async function turn(c, input, pin, now = Date.now()) {
   const date =
     s.match(/\d{4}-\d\d-\d\d/)?.[0] ??
     (offset === null ? null : ist(now, offset));
-  if (slot || date || /sunday|रविवार|ஞாயிறு/.test(s)) {
+  if (mentioned && !slot) delete d.slot;
+  if (mentioned || date || /sunday|रविवार|ஞாயிறு/.test(s)) {
     if (date && d.date && date !== d.date && !slot) delete d.slot;
     if (slot) d.slot = slot;
     if (date) d.date = date;
@@ -354,4 +354,21 @@ function unrelated(text) {
       [...a].filter((g) => b.has(g)).length / Math.sqrt(a.size * b.size) > 0.46
     );
   });
+}
+
+// Resolve a single affirmative preference regardless of mention order.
+function deliverySlot(text) {
+  const choices = new Set();
+  let mentioned = false;
+  const tokens = /(morning|subah|सुबह|காலை)|(afternoon|dopahar|दोपहर|மதிய(?:ம்)?)|(evening|sha+m|शाम|மாலை)/gu;
+  for (const match of text.matchAll(tokens)) {
+    mentioned = true;
+    const before = text.slice(0, match.index);
+    const after = text.slice(match.index + match[0].length);
+    if (/\b(?:not|no|except|avoid)\s+(?:the\s+)?$/.test(before) ||
+        /^\s+(?:(?:ko|को)\s+)?(?:nahi\b|nahin\b|नहीं|नही|வேண்டாம்|இல்லை)/u.test(after))
+      continue;
+    choices.add(match[1] ? "morning" : match[2] ? "afternoon" : "evening");
+  }
+  return { mentioned, slot: choices.size === 1 ? [...choices][0] : null };
 }

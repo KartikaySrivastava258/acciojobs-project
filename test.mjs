@@ -120,3 +120,49 @@ test("explicit write rejection skips recovery and retries", async () => {
   await assert.rejects(t.write("TEST01", booking), /Rejected 422/);
   assert.equal(calls, 1);
 });
+
+for (const [lang, correction, consent] of [
+  ["en", "Not morning, evening please", "yes"],
+  ["hinglish", "Subah nahi, shaam ko", "haan"],
+  ["hi", "सुबह नहीं, शाम को", "हाँ"],
+  ["ta", "காலை வேண்டாம், மாலை", "ஆம்"],
+]) {
+  test(lang + " replaces a rejected slot without authorizing a write", async () => {
+    const c = create();
+    await speak(c, "tomorrow morning");
+    assert.equal(await speak(c, correction), undefined);
+    assert.equal(c.lang, lang);
+    assert.equal(c.pending?.body.slot, "evening");
+    const p = await speak(c, consent);
+    assert.equal(p.action, "reattempt");
+    assert.equal(p.body.date, "2026-12-23");
+    assert.equal(p.body.slot, "evening");
+  });
+}
+
+test("ambiguous or rejected slots invalidate stale consent", async () => {
+  for (const text of ["morning or evening", "subah nahi", "शाम नहीं", "காலை வேண்டாம்", "not morning"]) {
+    const c = create();
+    await speak(c, "tomorrow morning");
+    await speak(c, text);
+    assert.equal(c.pending, undefined, text);
+    assert.equal(await speak(c, "yes"), undefined, text);
+  }
+});
+
+test("a greeting is not abuse", async () => {
+  const c = create();
+  await speak(c, "Hello, tomorrow afternoon please");
+  assert.equal(c.pending?.body.slot, "afternoon");
+});
+
+test("a new day survives a rejected slot without inheriting the old time", async () => {
+  const c = create();
+  await speak(c, "today afternoon");
+  await speak(c, "कल सुबह नहीं चाहिए");
+  assert.equal(c.pending, undefined);
+  await speak(c, "शाम");
+  const p = await speak(c, "हाँ");
+  assert.equal(p.body.date, "2026-12-23");
+  assert.equal(p.body.slot, "evening");
+});
