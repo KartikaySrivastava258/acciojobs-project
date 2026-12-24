@@ -184,22 +184,39 @@ async function route(req, env) {
       const text = typeof b.text === "string" ? b.text.trim() : "";
       if (action === "tick" && !c.write) {
         if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) tick(c);
-      } else if (
-        action === "take" &&
-        !c.write &&
-        !["Muted", "Closed", "Synced"].includes(c.status)
-      ) {
-        c.status = "Desk";
-        delete c.pending;
-        log(c, "system", "Operator took over");
-      } else if (
-        action === "operator" &&
-        c.status === "Desk" &&
-        !c.write &&
-        text &&
-        !/refund|discount|free|cashback|छूट|मुफ्त|தள்ளுபடி/i.test(text)
-      ) {
-        log(c, "operator", text);
+      } else if (["take", "operator", "resume"].includes(action)) {
+        // Check ownership under the shipment lease, including stale browser tabs.
+        const active = c.ownerUntil > Date.now();
+        const mine = active && c.owner === b.session;
+        const allowed = action === "take"
+          ? !active && ["Waiting", "Active", "Desk", "Review"].includes(c.status)
+          : mine && c.status === "Desk";
+        if (!allowed || c.write) {
+          await save(true);
+          return fail(409);
+        }
+        if (action === "resume") {
+          c.status = "Active";
+          c.draft = {};
+          delete c.owner;
+          delete c.ownerUntil;
+          log(c, "system", "Automation resumed · fresh instructions required");
+        } else {
+          if (action === "operator") {
+            if (!text || /refund|discount|free|cashback|छूट|मुफ्त|தள்ளுபடி/i.test(text)) {
+              await save(true);
+              return fail(422);
+            }
+            log(c, "operator", text);
+          } else {
+            c.status = "Desk";
+            delete c.pending;
+            c.draft = {};
+            log(c, "system", "Operator took over");
+          }
+          c.owner = b.session;
+          c.ownerUntil = Date.now() + 600000;
+        }
       } else if (action === "message" && text && (!c.write || isStop(text))) {
         const p = await turn(
           c,
@@ -273,8 +290,9 @@ async function route(req, env) {
     return json(
       await Promise.all(
         rows.results.map(async (row) => {
-          const { key, write, ...c } = await v.open(row.body);
-          return { ...c, retry: !!write };
+          const { key, write, owner, ownerUntil, ...c } = await v.open(row.body);
+          const assigned = c.status === "Desk" && ownerUntil > Date.now();
+          return { ...c, retry: !!write, assigned, mine: assigned && owner === b.session };
         }),
       ),
     );
@@ -290,7 +308,7 @@ async function route(req, env) {
   }
   if (
     path === "/api/action" &&
-    ["message", "operator", "take", "retry"].includes(b.action)
+    ["message", "operator", "take", "resume", "retry"].includes(b.action)
   )
     return change(b.id, b.action);
   return fail(404);

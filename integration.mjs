@@ -55,3 +55,47 @@ assert((await send("Haan sahi hai")).messages.length);
 assert.deepEqual((await send("yes")).messages, []);
 if (mock) assert.deepEqual(writes, [{ mode: "prepaid" }]);
 console.log("Passed both hooks, confirmed prepaid and suppressed repeated yes");
+
+if (mock) {
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  const tenant = { live: true, key: "mock" };
+  async function desk(session, action, text, expected = 200) {
+    const response = await worker.fetch(
+      new Request("https://local/api/" + (action ? "action" : "list"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...tenant, session, action, text, id: item.conversation_id }),
+      }), env);
+    assert.equal(response.status, expected, action);
+    return response.json();
+  }
+  globalThis.fetch = async (_, opts) => {
+    if (opts.method === "POST") {
+      writes.push(JSON.parse(opts.body));
+      return Response.json({ ok: true });
+    }
+    return Response.json({ data: [{ awb: "TEST02", brand: "Test", reason_code: "COD_NOT_READY" }] });
+  };
+  const item = await post("", { awb: "TEST02", tms_api_key: tenant.key });
+  const customer = text => post("/" + item.conversation_id + "/messages", { text });
+  await customer("pay online");
+  await desk(first, "take");
+  await desk(second, "take", "", 409);
+  await desk(second, "operator", "hello", 409);
+  await desk(second, "resume", "", 409);
+  await desk(first, "operator", "discount", 422);
+  await desk(first, "operator", "How can I help?");
+  const queue = await desk(second);
+  const row = queue.find(x => x.id === item.conversation_id);
+  assert.ok(row.assigned && !row.mine && !row.pending);
+  assert.ok(!JSON.stringify(queue).includes(first));
+  assert.deepEqual((await customer("yes")).messages, []);
+  await desk(first, "resume");
+  await customer("yes");
+  assert.equal(writes.length, 1);
+  await desk(second, "take");
+  assert.deepEqual((await customer("STOP")).messages, []);
+  await desk(second, "operator", "hello", 409);
+  assert.deepEqual(writes, [{ mode: "prepaid" }, {}]);
+  console.log("Passed exclusive takeover, policy rejection, fresh consent and STOP");
+}
