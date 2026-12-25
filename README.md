@@ -2,7 +2,7 @@
 
 [Open the pilot](https://relay-ndr-desk.skippingmanatee2.chatgpt.site) · [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md)
 
-Try **Tomorrow morning**, then **evening**, then **Yes**. Watch the proposed slot change before authorization. The demo transport records a write, drops its acknowledgement, then deduplicates the retry by key. Compare the two attempts in Decision trail. Start a new case for STOP or human takeover. In takeover, switch the composer between Customer and Operator.
+Start with **Run retry demo** for the guided example. For a manual test, open a fresh unreachable case and try **the suggested morning slot**, then **evening**, then **Yes**. Watch the proposed slot change before authorization. The demo transport records a write, drops its acknowledgement, then deduplicates the retry by key. Compare the two attempts in Decision trail. Start a new case for STOP or human takeover. In takeover, switch the composer between Customer and Operator.
 
 ## Access and deployment
 
@@ -48,3 +48,5 @@ Dec 24 — OpenAI Codex added multilingual slot correction tests, cleared ambigu
 Dec 24 (ops follow-up) — OpenAI Codex added exclusive browser-session takeover, a Needs operator count and filter, explicit rejection of blocked messages and mock two-session integration checks. Take over pauses the agent and clears earlier proposals. Each operator send renews a ten-minute claim. After expiry the chat stays paused and can be reclaimed. Resume agent requires fresh instructions. STOP still overrides takeover. Tabs sharing browser storage represent the same operator. Session ownership is a pilot safeguard and does not authenticate staff.
 
 Dec 25 — OpenAI Codex separated delivery metrics from opt-out status and added Return to queue. An operator can release a case immediately while automation stays paused. A released or expired claim returns to Needs operator until reclaimed. Tests cover ownership expiry, stale replies, muted cases and historical acceptance events. The dashboard counts accepted returns as resolved, excludes them from provisional rescues, and retains the original decision time after STOP. Opt-out alone adds no resolution.
+
+Dec 25 (demo follow-up) — OpenAI Codex added Run retry demo and a Saturday regression test. The button creates a synthetic case and submits three simulated customer turns through the ordinary case handler. It skips Sunday, replaces the morning proposal with evening in Hinglish, confirms and drops the first acknowledgement. Inspect Decision trail for two attempts sharing one key. This exercise never writes to a real tenant. It contributes to the current browser's demo metrics only.

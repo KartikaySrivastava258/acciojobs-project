@@ -1,4 +1,4 @@
-import { start, turn, finish, log, tick, isStop, deliveryResolution } from "./agent.mjs";
+import { ist, start, turn, finish, log, tick, isStop, deliveryResolution } from "./agent.mjs";
 import { client, digest } from "./tms.mjs";
 import { html } from "./ui.mjs";
 const enc = new TextEncoder();
@@ -148,9 +148,19 @@ async function route(req, env) {
       null,
       scope,
     );
+    // The fault exercise can only create a new synthetic shipment.
+    if (b.exercise === true && i === 0) {
+      const now = Date.now();
+      const offset = new Date(ist(now, 1)).getUTCDay() === 0 ? 2 : 1;
+      const day = ist(now, offset);
+      for (const input of [day + " morning", "Subah nahi, shaam ko", "Haan sahi hai"]) {
+        const response = await change(c.id, "message", input);
+        if (!response.ok) return response;
+      }
+    }
     return json({ id: c.id });
   }
-  async function change(id, action) {
+  async function change(id, action, input = b.text) {
     const lease = Date.now() + 240000;
     const row = await sql(
       "UPDATE desk SET lease=? WHERE id=? AND scope=? AND lease<? RETURNING body",
@@ -181,7 +191,7 @@ async function route(req, env) {
     }
     const t = client(c.key, db, (msg) => log(c, "system", msg));
     try {
-      const text = typeof b.text === "string" ? b.text.trim() : "";
+      const text = typeof input === "string" ? input.trim() : "";
       if (action === "tick" && !c.write) {
         if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) tick(c);
       } else if (["take", "operator", "release", "resume"].includes(action)) {

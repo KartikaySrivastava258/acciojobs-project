@@ -118,3 +118,31 @@ if (mock) {
   assert.deepEqual(writes, [{ mode: "prepaid" }, {}]);
   console.log("Passed exclusive takeover, policy rejection, fresh consent and STOP");
 }
+
+if (mock) {
+  const session = crypto.randomUUID();
+  const request = (route, body) => worker.fetch(new Request("https://local/api/" + route, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session, ...body }),
+  }), env);
+  const clock = Date.now;
+  const before = writes.length;
+  try {
+    Date.now = () => Date.parse("2026-12-26T08:00:00Z");
+    const trial = { index: 0, exercise: true };
+    assert.equal((await request("demo", { ...trial, live: true, key: "mock" })).status, 404);
+    const response = await request("demo", trial);
+    assert.equal(response.status, 200);
+    const [row] = await (await request("list", {})).json();
+    assert.equal(row.status, "Synced");
+    assert.equal(row.resolution.action, "reattempt");
+    assert.ok(row.events.some(e => e.text.includes("2026-12-28") && e.text.includes("shaam")));
+    assert.ok(row.events.some(e => e.text.includes("Lost response")));
+    assert.ok(row.events.some(e => e.text.includes("1 distinct write key")));
+    assert.equal(writes.length, before);
+    console.log("Passed Saturday demo, corrected Monday slot and sandbox isolation");
+  } finally {
+    Date.now = clock;
+  }
+}
