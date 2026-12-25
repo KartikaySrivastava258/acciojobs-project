@@ -166,3 +166,26 @@ test("a new day survives a rejected slot without inheriting the old time", async
   assert.equal(p.body.date, "2026-12-23");
   assert.equal(p.body.slot, "evening");
 });
+
+import { deliveryResolution } from "./agent.mjs";
+
+test("STOP preserves the accepted decision and resolution timestamp", async () => {
+  const c = create();
+  await speak(c, "tomorrow morning");
+  finish(c, await speak(c, "yes"));
+  const before = { ...deliveryResolution(c) };
+  finish(c, await speak(c, "STOP"));
+  assert.equal(c.status, "Muted");
+  assert.equal(before.action, "reattempt");
+  assert.deepEqual(deliveryResolution(c), before);
+});
+
+test("legacy receipts exclude customer text and opt-out writes", () => {
+  const events = [
+    { who: "customer", text: "TMS accepted · address", at: 1 },
+    { who: "system", text: "TMS accepted · opt-out", at: 2 },
+  ];
+  assert.equal(deliveryResolution({ events }), null);
+  events.unshift({ who: "system", text: "TMS accepted · rto", at: 0 });
+  assert.deepEqual(deliveryResolution({ events }), { action: "rto", at: 0 });
+});

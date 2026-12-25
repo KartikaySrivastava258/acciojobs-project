@@ -323,7 +323,10 @@ export async function turn(c, input, pin, now = Date.now()) {
 }
 export function finish(c, p) {
   c.outcome = p.action;
-  c.resolved = Date.now();
+  if (p.action !== "opt_out") {
+    c.resolved = Date.now();
+    c.resolution = { action: p.action, at: c.resolved };
+  }
   delete c.pending;
   log(c, "system", "TMS accepted · " + p.path);
   if (p.action !== "opt_out") {
@@ -371,4 +374,22 @@ function deliverySlot(text) {
     choices.add(match[1] ? "morning" : match[2] ? "afternoon" : "evening");
   }
   return { mentioned, slot: choices.size === 1 ? [...choices][0] : null };
+}
+
+// Consent state and delivery history are independent. For older records,
+// only server-generated acceptance events count as a delivery decision.
+export function deliveryResolution(c) {
+  if (c.resolution) return c.resolution;
+  const paths = new Map([
+    ["reattempt", "reattempt"],
+    ["address", "address_update"],
+    ["payment-mode", "prepaid"],
+    ["rto", "rto"],
+  ]);
+  for (const event of c.events) {
+    if (event.who !== "system") continue;
+    const path = /^TMS accepted · (.+)$/.exec(event.text)?.[1];
+    if (paths.has(path)) return { action: paths.get(path), at: event.at };
+  }
+  return null;
 }

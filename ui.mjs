@@ -10,9 +10,9 @@ export const html = String.raw`<!doctype html>
 <main><section><div><h1>Recovery desk</h1><p class="muted" id="subtitle">Simulated shipments · Try a customer reply below</p></div><button id="connect" class="push">Connect TMS</button></section>
 <p id="notice" role="status"></p><div id="stats"></div>
 <div class="grid"><article><div class="pad"><div class="row"><h2>Shipments</h2><select class="push" id="filter"><option value="">All states</option><option>Needs operator</option><option>Waiting</option><option>Active</option><option>Desk</option><option>Review</option><option>Synced</option><option>Closed</option><option>Muted</option></select></div><input id="search" placeholder="Find AWB, brand or reason" style="margin-top:12px" aria-label="Find shipment"></div><div id="queue" class="scroll"></div></article>
-<article><div class="pad row"><div id="who"></div><button class="push" id="take">Take over</button></div><div id="chat" class="scroll"></div><div id="quick"></div><form id="send"><select id="role" aria-label="Send as"><option value="message">Customer</option><option value="operator">Operator</option></select><input id="msg" required maxlength="750" placeholder="Type a reply…" aria-label="Reply"><button class="go">Send</button></form></article>
+<article><div class="pad row"><div id="who"></div><button class="push" id="take">Take over</button><button id="release" hidden>Return to queue</button></div><div id="chat" class="scroll"></div><div id="quick"></div><form id="send"><select id="role" aria-label="Send as"><option value="message">Customer</option><option value="operator">Operator</option></select><input id="msg" required maxlength="750" placeholder="Type a reply…" aria-label="Reply"><button class="go">Send</button></form></article>
 <article><div class="pad"><h2>Decision trail</h2><small>Consent and delivery events · IST</small></div><div id="hint"></div><div class="scroll" id="events"></div></article></div>
-<footer class="muted">Rescued = accepted corrective writes / shipments. Delivery is still unverified. Median uses chat creation to accepted write. &nbsp; <label>Spend ₹ <input id="cost" type="number" min="0" placeholder="Total" style="width:90px"></label> <span id="unit"></span></footer></main>
+<footer class="muted">Rescued = accepted corrective writes / shipments. Delivery is still unverified. Median uses chat creation to accepted delivery decision. STOP preserves earlier decisions. &nbsp; <label>Spend ₹ <input id="cost" type="number" min="0" placeholder="Total" style="width:90px"></label> <span id="unit"></span></footer></main>
 <dialog id="dlg"><h2>Simulate a failed delivery</h2><div id="options"></div><button onclick="this.closest('dialog').close()">Close</button></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -29,12 +29,13 @@ return r.json()
 }
 function render(){
 const c=rows.find(x=>x.id===id)
-const done=rows.filter(x=>x.status==='Synced'),dur=done.map(x=>x.resolved-x.created).sort((a,b)=>a-b)
-rescued=done.filter(x=>x.outcome!=='rto').length
-$('stats').innerHTML=[['Opened',rows.length],['Needs operator',rows.filter(x=>['Desk','Review'].includes(x.status)&&!x.assigned&&!x.retry).length],['Contacted',rows.filter(x=>x.contacted).length],['Rescued',Math.round(100*rescued/(rows.length||1))+'%'],['Resolved',done.length],['Median time',dur.length?Math.round((dur[Math.floor(dur.length/2)]+dur[Math.floor((dur.length-1)/2)])/2000)+'s':'—']].map(([k,v])=>'<div class="metric"><small>'+k+'</small><b>'+v+'</b></div>').join('')
+const done=rows.filter(x=>x.resolution),dur=done.map(x=>x.resolution.at-x.created).sort((a,b)=>a-b)
+rescued=done.filter(x=>['reattempt','address_update','prepaid'].includes(x.resolution.action)).length
+$('stats').innerHTML=[['Opened',rows.length],['Needs operator',rows.filter(x=>x.needsOperator).length],['Contacted',rows.filter(x=>x.contacted).length],['Rescued',Math.round(100*rescued/(rows.length||1))+'%'],['Resolved',done.length],['Median time',dur.length?Math.round((dur[Math.floor(dur.length/2)]+dur[Math.floor((dur.length-1)/2)])/2000)+'s':'—']].map(([k,v])=>'<div class="metric"><small>'+k+'</small><b>'+v+'</b></div>').join('')
 $('cost').oninput()
-const shown=rows.filter(x=>(!$('filter').value||x.status===$('filter').value||$('filter').value==='Needs operator'&&['Desk','Review'].includes(x.status)&&!x.assigned&&!x.retry)&&[x.awb,x.brand,title(x)].join(' ').toLowerCase().includes($('search').value.toLowerCase()))
+const shown=rows.filter(x=>(!$('filter').value||x.status===$('filter').value||$('filter').value==='Needs operator'&&x.needsOperator)&&[x.awb,x.brand,title(x)].join(' ').toLowerCase().includes($('search').value.toLowerCase()))
 $('queue').innerHTML=shown.map(x=>'<button data-id="'+x.id+'" class="'+(id===x.id?'on':'')+'"><div class="row"><b>'+esc(x.brand)+'</b><span class="badge push '+x.status+'">'+x.status+'</span></div>'+esc(title(x))+'<br><small>'+esc(x.awb)+' · '+esc(x.lang)+'</small></button>').join('')||'<p class="pad">No matching cases</p>'
+$('release').hidden=!c?.mine
 $('take').disabled=!c||c.retry||(c.assigned&&!c.mine)||!['Waiting','Active','Desk','Review'].includes(c.status)
 $('take').textContent=c?.mine?'Resume agent':c?.assigned?'In use':'Take over'
 $('role').options[1].disabled=!c?.mine
@@ -64,6 +65,7 @@ $('options').onclick=e=>{if(e.target.tagName==='BUTTON'){$('dlg').close();run(()
 $('new').onclick=()=>key?run(async()=>{page=(await api('import',{page})).next||1}):$('dlg').showModal()
 $('connect').onclick=()=>{if(key)return location.reload();key=prompt('Your sandbox tenant API key. Only use a test tenant. Import opens real sandbox conversations.')||'';if(key){rows=[];render();$('mode').textContent='Sandbox';$('subtitle').textContent='TMS sandbox · confirmed changes write to this tenant';$('connect').textContent='Exit';$('new').textContent='Poll next page';$('new').click()}}
 const act=(action,text)=>run(async()=>{const target=id;await api('action',{action,id:target,text});if(id===target){$('msg').value='';if(action==='take')$('role').value='operator'}})
+$('release').onclick=()=>act('release')
 $('take').onclick=()=>act(rows.find(x=>x.id===id)?.mine?'resume':'take')
 $('quick').onclick=e=>{if(e.target.tagName==='BUTTON')act(e.target.textContent==='Retry write'?'retry':'message',e.target.textContent)}
 $('send').onsubmit=e=>{e.preventDefault();act($('role').value,$('msg').value)}

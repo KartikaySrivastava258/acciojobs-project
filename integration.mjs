@@ -90,12 +90,31 @@ if (mock) {
   assert.ok(row.assigned && !row.mine && !row.pending);
   assert.ok(!JSON.stringify(queue).includes(first));
   assert.deepEqual((await customer("yes")).messages, []);
+  await desk(second, "release", "", 409);
+  await desk(first, "release");
+  const current = async () => (await desk(second)).find(x => x.id === item.conversation_id);
+  assert.equal((await current()).needsOperator, true);
+  await desk(first, "operator", "stale", 409);
+  assert.deepEqual((await customer("yes")).messages, []);
+  await desk(second, "take");
+  assert.equal((await current()).needsOperator, false);
+  const clock = Date.now;
+  try {
+    Date.now = () => clock() + 600001;
+    assert.equal((await current()).needsOperator, true);
+    await desk(second, "resume", "", 409);
+    await desk(first, "take");
+  } finally {
+    Date.now = clock;
+  }
   await desk(first, "resume");
   await customer("yes");
   assert.equal(writes.length, 1);
   await desk(second, "take");
   assert.deepEqual((await customer("STOP")).messages, []);
   await desk(second, "operator", "hello", 409);
+  assert.equal((await current()).resolution, null);
+  assert.equal((await current()).needsOperator, false);
   assert.deepEqual(writes, [{ mode: "prepaid" }, {}]);
   console.log("Passed exclusive takeover, policy rejection, fresh consent and STOP");
 }

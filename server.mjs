@@ -1,4 +1,4 @@
-import { start, turn, finish, log, tick, isStop } from "./agent.mjs";
+import { start, turn, finish, log, tick, isStop, deliveryResolution } from "./agent.mjs";
 import { client, digest } from "./tms.mjs";
 import { html } from "./ui.mjs";
 const enc = new TextEncoder();
@@ -184,7 +184,7 @@ async function route(req, env) {
       const text = typeof b.text === "string" ? b.text.trim() : "";
       if (action === "tick" && !c.write) {
         if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) tick(c);
-      } else if (["take", "operator", "resume"].includes(action)) {
+      } else if (["take", "operator", "release", "resume"].includes(action)) {
         // Check ownership under the shipment lease, including stale browser tabs.
         const active = c.ownerUntil > Date.now();
         const mine = active && c.owner === b.session;
@@ -195,7 +195,11 @@ async function route(req, env) {
           await save(true);
           return fail(409);
         }
-        if (action === "resume") {
+        if (action === "release") {
+          delete c.owner;
+          delete c.ownerUntil;
+          log(c, "system", "Returned to operator queue · agent paused");
+        } else if (action === "resume") {
           c.status = "Active";
           c.draft = {};
           delete c.owner;
@@ -292,7 +296,14 @@ async function route(req, env) {
         rows.results.map(async (row) => {
           const { key, write, owner, ownerUntil, ...c } = await v.open(row.body);
           const assigned = c.status === "Desk" && ownerUntil > Date.now();
-          return { ...c, retry: !!write, assigned, mine: assigned && owner === b.session };
+          return {
+            ...c,
+            resolution: deliveryResolution(c),
+            retry: !!write,
+            assigned,
+            mine: assigned && owner === b.session,
+            needsOperator: ["Desk", "Review"].includes(c.status) && !assigned && !write,
+          };
         }),
       ),
     );
@@ -308,7 +319,7 @@ async function route(req, env) {
   }
   if (
     path === "/api/action" &&
-    ["message", "operator", "take", "resume", "retry"].includes(b.action)
+    ["message", "operator", "take", "release", "resume", "retry"].includes(b.action)
   )
     return change(b.id, b.action);
   return fail(404);
