@@ -29,7 +29,7 @@ Then distinguish a duplicate from a single wrong booking. A stable key prevents 
 
 The agent uses local language rules and character similarity. No model receives customer messages. The supplied conversations informed development. Replay accuracy measures known examples with fixed time and simulated PIN serviceability. It cannot establish hidden-case accuracy or commercial lift.
 
-Browser sessions coordinate desk ownership. They do not authenticate staff. Polling, reminders and delayed retries depend on desk activity. The next production investments are a durable background worker, authenticated operators, cross-shipment consent and delivery reconciliation. The pilot simulates both chat roles in one console.
+Browser sessions coordinate desk ownership. They do not authenticate staff. Open a separate customer tab with **Open customer chat**. Disable prepaid in **Brand rules**, ask to pay online and watch the case move to the desk. Restore prepaid afterwards. A sweep can process reminders independently. Polling for new shipments requires the connected desk. Production priorities include authenticated operators, durable queue capacity, complete consent identity and delivery reconciliation.
 
 ## Reproduce the checks
 

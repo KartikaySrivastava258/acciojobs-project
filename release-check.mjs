@@ -1,6 +1,7 @@
 // Node 24. Only --live contacts the hosted demo. Never supply a tenant key.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { customerPage } from "./customer.mjs";
 import { html } from "./ui.mjs";
 import { Script } from "node:vm";
 
@@ -15,6 +16,7 @@ function run(...args) {
   const result = spawnSync(process.execPath, args, { env, stdio: "inherit" });
   assert.equal(result.status, 0, args[0] + " failed");
 }
+new Script(customerPage.split("<script>")[1].split("</script>")[0]);
 new Script(html.split("<script>")[1].split("</script>")[0]);
 run("--test", "test.mjs");
 run("integration.mjs");
@@ -58,5 +60,17 @@ if (live) {
   const other = crypto.randomUUID();
   await check("/api/action", { session: other, id, action: "take" }, 409);
   assert.equal((await check("/api/list", { session: other })).length, 0);
+  assert.ok((await check("/chat")).includes("Delivery chat"));
+  const view=await check("/api/chat",{id});
+  assert.equal(view.status,"Synced");
+  assert.ok(view.events.every(e=>e.who!=="system"));
+  assert.ok(!("key" in view || "draft" in view || "owner" in view));
+  const policy={tone:"warm",actions:[],languages:["en"]};
+  await check("/api/policy",{session,brand:"boAt",policy});
+  const fresh=await check("/api/demo",{session,index:2});
+  const handoff=await check("/api/chat",{id:fresh.id,text:"Pay online"});
+  assert.equal(handoff.status,"Desk");
+  assert.equal((await check("/api/chat",{id:fresh.id,text:"STOP"})).status,"Muted");
+  console.log("PASS customer chat, brand restrictions and STOP");
   console.log("PASS public demo, input rejection, ordered retry receipt and session isolation");
 } else console.log("SKIP public demo (use --live)");

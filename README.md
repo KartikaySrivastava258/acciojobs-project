@@ -34,8 +34,16 @@ The integration test uses in-memory SQLite and a fake TMS by default. Setting bo
 ## Status and limits
 
 - Implemented five reason-specific openings, four language modes, slot correction, address plus landmark and PIN lookup, prepaid, refusal, human takeover, opt-out, desk filters, provisional rescue metrics and manual spend input.
-- The web chat simulates both roles in one console. No real WhatsApp or voice transport. Reminders and retries run on desk reads. Keep the desk visible. No independent scheduled worker. A connected tenant polls one page per cycle. Large tenants need indexed pagination and a background queue.
-- Local language rules and trigram similarity can miss paraphrases. Operator text has a limited prohibited-terms filter. No production identity, brand overrides, cross-shipment customer suppression, or automated delivery reconciliation. Sandbox only.
+- Select **Open customer chat** to open the private, shipment-specific chat in another tab. Its fragment is a bearer capability. Share only with the intended test participant. It exposes chat messages and status, never the operator trail or tenant key. Listen uses an installed offline voice if available.
+- **Brand rules** sets the welcome tone, permitted actions and supported languages for that workspace. Changes apply at proposal and confirmation. Disabled actions route to a person. **Prioritize cases** uses transparent urgency rules. Pending write checks rank ahead of unclaimed handoffs and aging cases. Potential freight is an upper-bound scenario, never booked savings.
+- STOP suppresses other cases in the same tenant using a secret-derived digest of the last ten phone digits. This applies to new cases with usable Indian phone numbers. Older records without that identifier and shipments with no number only support case-level opt-out. No telephone number is persisted in the contact index.
+- Local trigram matching handles paraphrases and routes ambiguous requests to the desk. It can miss unfamiliar language. Staff identity is simulated by browser session. No external LLM sees the transcript. Courier delivery confirmation still requires downstream reconciliation.
+
+## Operations and deployment
+
+Existing databases must apply migrations/001_registry.sql once before upgrading. Fresh installations use schema.sql alone. The scheduled Worker runs every five minutes on a standalone Wrangler deployment. POST /api/sweep with an empty JSON object processes at most twelve due cases without accepting tenant IDs or returning customer data. Desk reads also process due cases. The 15-minute reminder and 60-minute handoff are thresholds, not guaranteed delivery times. A visible connected desk still polls the sandbox for new NDR pages. Measure queue lag and use a dedicated queue before scaling.
+
+Voice calls are off by default. The optional Twilio adapter is limited to an approved test handset, tenant and AWB. Configure VOICE_CONSENT as approved only with recipient consent. Set VOICE_TENANT_KEY, VOICE_TEST_AWB, VOICE_TEST_TO, TWILIO_FROM, TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN as private runtime secrets. It requests one generic call at no-reply handoff, without reading out personal details. Only the configured handset can receive calls. No shipment number is dialed. An ambiguous call request is never automatically repeated. Live telephony requires provider provisioning.
 
 ## AI usage log
 
@@ -52,3 +60,6 @@ Dec 25 — OpenAI Codex separated delivery metrics from opt-out status and added
 Dec 25 (demo follow-up) — OpenAI Codex added Run retry demo and a Saturday regression test. The button creates a synthetic case and submits three simulated customer turns through the ordinary case handler. It skips Sunday, replaces the morning proposal with evening in Hinglish, confirms and drops the first acknowledgement. Inspect Decision trail for two attempts sharing one key. This exercise never writes to a real tenant. It contributes to the current browser's demo metrics only.
 
 Dec 26 — OpenAI Codex added a release check, a mock evaluator regression covering a rejected Sunday and a lost acknowledgement, and an interview walkthrough. Run `node release-check.mjs` for offline checks. Pass the supplied JSONL path for strict replay and add `--live` for an isolated public demo exercise. The release script ignores TEST_TMS_KEY and TEST_AWB. Running integration.mjs directly still supports the explicit sandbox mode described above.
+
+
+Dec 26 (pilot update) — OpenAI Codex implemented and tested private chat, scheduled due work, scoped suppression, brand rules, intent similarity, urgency sorting, cost scenarios and a test-only voice adapter. Voice transport tests use mocks. The supplied conversations remain a development benchmark.

@@ -1,3 +1,6 @@
+import { callPilot } from "./voice.mjs";
+import { validPolicy, priority } from "./policy.mjs";
+import { customerPage } from "./customer.mjs";
 import { ist, start, turn, finish, log, tick, isStop, deliveryResolution } from "./agent.mjs";
 import { client, digest } from "./tms.mjs";
 import { html } from "./ui.mjs";
@@ -49,8 +52,8 @@ async function vault(secret) {
 }
 async function route(req, env) {
   const path = new URL(req.url).pathname;
-  if (path === "/")
-    return new Response(html, {
+  if (path === "/" || path === "/chat")
+    return new Response(path === "/chat" ? customerPage : html, {
       headers: {
         "Content-Type": "text/html;charset=UTF-8",
         "Referrer-Policy": "no-referrer",
@@ -67,6 +70,8 @@ async function route(req, env) {
   const b = JSON.parse(raw),
     db = env.DB,
     v = await vault(env.VAULT);
+  const sweep = path === "/api/sweep";
+  const customer = path === "/api/chat";
   const evaluation = path.startsWith("/api/eval/conversations");
   if (evaluation && env.ENABLE_EVAL !== "1") return fail(404);
   const live = b.live === true;
@@ -76,28 +81,73 @@ async function route(req, env) {
       ? await digest("pilot:" + b.key)
       : await digest("demo:" + b.session);
   if (
-    !evaluation &&
+    !evaluation && !sweep && !customer &&
     (!/^[a-f0-9-]{36}$/.test(b.session) ||
       (live && (typeof b.key !== "string" || !b.key)))
   )
     return fail(403);
   const sql = (q, ...args) => db.prepare(q).bind(...args);
+  const lookup = async id => (await sql("SELECT value FROM registry WHERE id=?",id).first())?.value;
+  const put = (id,value) => sql("INSERT OR REPLACE INTO registry(id,value) VALUES(?,?)",id,value).run();
+  const policyId = brand => "policy:"+scope+":"+brand;
+  const rules = async brand => JSON.parse(await lookup(policyId(brand)) || "null");
+  const muted = async c => c.contact && await lookup(c.contact);
+  if (path === "/api/policy") {
+    if (typeof b.brand !== "string" || !b.brand.trim() || b.brand.length > 100) return fail();
+    if (b.policy !== undefined) {
+      if (!validPolicy(b.policy)) return fail();
+      const {tone,languages,actions} = b.policy;
+      await put(policyId(b.brand),JSON.stringify({tone,languages,actions}));
+    }
+    return json({policy:await rules(b.brand)});
+  }
+  if (sweep) {
+    // Fixed scope and bounded work. The caller cannot supply a shipment,
+    // advance the clock, change a decision or read any tenant data.
+    const due = await sql("SELECT id,scope FROM desk WHERE due<=? AND lease<? ORDER BY due LIMIT 12",Date.now(),Date.now()).all();
+    for (const row of due.results) {
+      scope=row.scope;
+      await change(row.id,"tick");
+    }
+    return json({ok:true});
+  }
+  if (customer) {
+    if (!/^[a-f0-9]{64}$/.test(b.id)) return fail();
+    const record = await sql("SELECT scope,body FROM desk WHERE id=?",b.id).first();
+    if (!record) return fail(404);
+    scope=record.scope;
+    if (typeof b.text === "string" && b.text.trim()) {
+      const response=await change(b.id,"message");
+      if(!response.ok)return response;
+    }
+    const latest = b.text ? await sql("SELECT body FROM desk WHERE id=?",b.id).first() : record;
+    const c=await v.open(latest.body);
+    const status=await muted(c)?"Muted":c.status;
+    return json({brand:c.brand,status,lang:c.lang,events:c.events.filter(e=>e.who!=="system")});
+  }
   async function insert(x, key, group, read = true) {
     const id = await digest(
       env.VAULT + JSON.stringify([group, key, x.ndr_id, x.awb]),
     );
-    const c = { ...start(x), id, key };
+    const phone=String(x.customer?.phone||"").replace(/[^0-9]/g,"").slice(-10);
+    const contact=phone.length===10 ? "stop:"+group+":"+await digest(env.VAULT+group+phone) : null;
+    const c = { ...start(x,await rules(x.brand)), id, key, contact };
+    if(await muted(c)){
+      c.status="Muted";
+      c.events=c.events.filter(e=>e.who==="system");
+      log(c,"system","Suppressed by prior customer opt-out");
+    }
     await sql(
       "INSERT OR IGNORE INTO desk(id,scope,body,due) VALUES(?,?,?,?)",
       id,
       group,
       await v.seal(c),
-      Date.now() + 900000,
+      c.status==="Muted" ? null : Date.now() + 900000,
     ).run();
     if (!read) return;
-    return v.open(
-      (await sql("SELECT body FROM desk WHERE id=?", id).first()).body,
-    );
+    const stored=await v.open((await sql("SELECT body FROM desk WHERE id=?",id).first()).body);
+    if(await muted(stored)) stored.status="Muted";
+    return stored;
   }
   if (path === "/api/eval/conversations") {
     if (
@@ -192,8 +242,28 @@ async function route(req, env) {
     const t = client(c.key, db, (msg) => log(c, "system", msg));
     try {
       const text = typeof input === "string" ? input.trim() : "";
+      if (action==="message" && isStop(text) && c.contact) await put(c.contact,"1");
+      if (await muted(c) && !(action==="message" && isStop(text)) && c.write?.action!=="opt_out") {
+        c.status="Muted";
+        delete c.pending;
+        if(c.write) {
+          log(c,"system","Suppressed pending action after opt-out · reconcile manually");
+          delete c.write;
+        }
+        await save(true);
+        return action==="operator"||action==="take"?fail(409):json({messages:[]});
+      }
       if (action === "tick" && !c.write) {
-        if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) tick(c);
+        if (c.created + (c.reminded ? 3600000 : 900000) <= Date.now()) {
+          tick(c);
+          if (c.outcome==="no_reply" && c.key && c.key===env.VOICE_TENANT_KEY &&
+              env.VOICE_CONSENT==="approved" && c.awb===env.VOICE_TEST_AWB && !c.voiceAttempted) {
+            c.voiceAttempted=true;
+            await save(false);
+            const result=await muted(c)?"suppressed":await callPilot(env,c.key,c.lang);
+            log(c,"system","Test voice call · "+result);
+          }
+        }
       } else if (["take", "operator", "release", "resume"].includes(action)) {
         // Check ownership under the shipment lease, including stale browser tabs.
         const active = c.ownerUntil > Date.now();
@@ -241,6 +311,7 @@ async function route(req, env) {
                 log(c, "system", msg),
               ).call("pincodes/" + pin)
             ).serviceable,
+          Date.now(), await rules(c.brand),
         );
         if (p) {
           c.write = { ...p, id: await digest(c.id + JSON.stringify(p)) };
@@ -301,12 +372,14 @@ async function route(req, env) {
       "SELECT id,body FROM desk WHERE scope=? ORDER BY rowid DESC LIMIT 2000",
       scope,
     ).all();
+    const stops = new Set((await sql("SELECT id FROM registry WHERE id LIKE ?", "stop:"+scope+":%").all()).results.map(r=>r.id));
     return json(
       await Promise.all(
         rows.results.map(async (row) => {
-          const { key, write, owner, ownerUntil, ...c } = await v.open(row.body);
+          const { key, write, owner, ownerUntil, contact, ...c } = await v.open(row.body);
+          if(stops.has(contact)) {c.status="Muted";delete c.pending}
           const assigned = c.status === "Desk" && ownerUntil > Date.now();
-          return {
+          const projected = {
             ...c,
             resolution: deliveryResolution(c),
             retry: !!write,
@@ -314,6 +387,7 @@ async function route(req, env) {
             mine: assigned && owner === b.session,
             needsOperator: ["Desk", "Review"].includes(c.status) && !assigned && !write,
           };
+          return {...projected,priority:priority(projected)};
         }),
       ),
     );
@@ -335,6 +409,9 @@ async function route(req, env) {
   return fail(404);
 }
 export default {
+  async scheduled(_event,env) {
+    return route(new Request("https://local/api/sweep",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}),env);
+  },
   async fetch(req, env) {
     try {
       return await route(req, env);

@@ -189,3 +189,51 @@ test("legacy receipts exclude customer text and opt-out writes", () => {
   events.unshift({ who: "system", text: "TMS accepted · rto", at: 0 });
   assert.deepEqual(deliveryResolution({ events }), { action: "rto", at: 0 });
 });
+
+import {priority,validPolicy} from "./policy.mjs";
+test("review unresolved writes first and always honor STOP",async()=>{
+  assert.ok(priority({retry:true}).score>priority({needsOperator:true,created:0}).score);
+  assert.equal(validPolicy({tone:"warm",actions:["refund"],languages:["en"]}),false);
+  const c=create();
+  await speak(c,"Monday evening");
+  assert.equal(c.pending,undefined);
+  await speak(c,"Thursday morning");
+  assert.equal(c.pending.body.date,"2026-12-24");
+  const rules={actions:[],languages:["en"],tone:"direct"};
+  await turn(c,"yes",async()=>true,Date.parse("2026-12-22T08:00Z"),rules);
+  assert.equal(c.status,"Desk");
+  assert.equal((await speak(c,"STOP")).action,"opt_out");
+});
+test("repeated confusion routes to a person",async()=>{
+ const c=create();
+ await speak(c,"hmm");
+ await speak(c,"??");
+ assert.equal(c.status,"Desk");
+});
+
+test("intent similarity can propose but cannot authorize a correction",async()=>{
+  const c=create();
+  assert.equal(await speak(c,"can i use gpay?"),undefined);
+  assert.equal(c.pending.action,"prepaid");
+  await speak(c,"don't want to pay");
+  assert.equal(c.pending,undefined);
+  await speak(c,"send it bak");
+  assert.equal(c.pending.action,"rto");
+  await speak(c,"don't send it back");
+  assert.equal(c.pending,undefined);
+  await speak(c,"connect me to support");
+  assert.equal(c.status,"Desk");
+});
+
+import { callPilot } from "./voice.mjs";
+test("voice is isolated to the approved test tenant and never retries on ambiguity",async()=>{
+ let attempts=0;
+ const fake=async()=>{attempts++;throw Error("timeout")};
+ const config={VOICE_TENANT_KEY:"synthetic",TWILIO_ACCOUNT_SID:"AC"+"0".repeat(32),
+  TWILIO_AUTH_TOKEN:"mock",VOICE_TEST_TO:"+12025550125",TWILIO_FROM:"+12025550126"};
+ assert.equal(await callPilot(config,"synthetic","en",fake),"disabled");
+ config.VOICE_CONSENT="approved";
+ assert.equal(await callPilot(config,"other","en",fake),"disabled");
+ assert.equal(await callPilot(config,"synthetic","hi",fake),"unverified");
+ assert.equal(attempts,1);
+});

@@ -10,3 +10,7 @@ CREATE TABLE `pace` (
 	`id` text PRIMARY KEY NOT NULL,
 	`at` integer NOT NULL
 );
+CREATE TABLE `registry` (
+	`id` text PRIMARY KEY NOT NULL,
+	`value` text NOT NULL
+);

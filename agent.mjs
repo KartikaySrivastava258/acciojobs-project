@@ -1,3 +1,5 @@
+import { classify } from "./intent.mjs";
+import { greeting } from "./policy.mjs";
 const phrases = {
   slot: [
     "We missed you. Which day and slot works? Morning, afternoon or evening?",
@@ -94,7 +96,7 @@ const say = (c, k) =>
 export function log(c, who, text) {
   c.events.push({ at: Date.now(), who, text });
 }
-export function start(x) {
+export function start(x, policy) {
   let c = {
     awb: x.awb,
     brand: x.brand,
@@ -106,11 +108,12 @@ export function start(x) {
     created: Date.now(),
     draft: {},
   };
+  if (policy && !policy.languages.includes(c.lang)) c.lang=policy.languages[0];
   log(c, "system", "NDR · " + c.reason);
   log(
     c,
     "agent",
-    c.brand + " · " + say(c, opening[c.reason] || "slot") + " (STOP)",
+    (policy?.tone==="warm" ? greeting(c.lang)+" " : "") + c.brand + " · " + say(c, opening[c.reason] || "slot") + " (STOP)",
   );
   return c;
 }
@@ -132,11 +135,11 @@ export function tick(c) {
 export const ist = (now, offset = 0) =>
   new Date(now + 19800000 + 86400000 * offset).toISOString().slice(0, 10);
 const stop = (t) =>
-  /^(?:please )?(stop\b|unsubscribe\b)|do not contact|don't message|बंद करो|நிறுத்து/i.test(
+  /^(?:please )?(stop\b|unsubscribe\b)|do not contact|do not message|don.t message|message mat (?:karo|bhej)|मैसेज मत|संदेश मत|செய்தி அனுப்ப வேண்டாம்|बंद करो|நிறுத்து/i.test(
     t,
   );
 export const isStop = stop;
-export async function turn(c, input, pin, now = Date.now()) {
+export async function turn(c, input, pin, now = Date.now(), policy) {
   const t = input.trim(),
     s = t.toLowerCase();
   if (c.status === "Muted") return;
@@ -180,6 +183,13 @@ export async function turn(c, input, pin, now = Date.now()) {
     c.status = "Desk";
     return reply("human");
   }
+  if (policy && !policy.languages.includes(c.lang)) {
+    c.lang = policy.languages[0];
+    delete c.pending;
+    c.status = "Desk";
+    log(c, "system", "Language requires review");
+    return reply("human");
+  }
   if (unrelated(s)) {
     delete c.pending;
     c.outcome = "redirect";
@@ -190,7 +200,15 @@ export async function turn(c, input, pin, now = Date.now()) {
     /^(yes|y|ok(?:ay)?|sure|correct|confirm(?:ed)?|haan?|han|ji|हाँ|हां|सही|ஆம்|சரி|👍)(?:[\s,.!।]*(?:correct|sahi hai|please|सही है|சரி|go ahead|do it|confirmed|confirm|kar do|जी))*[\s,.!।]*$/iu.test(
       t,
     );
+  const restricted = action => policy && !policy.actions.includes(action);
+  function handoff(reason) {
+    delete c.pending;
+    c.status = "Desk";
+    log(c, "system", reason);
+    return reply("human");
+  }
   if (yes && c.pending) {
+    if (restricted(c.pending.action)) return handoff("Brand policy changed");
     const p = c.pending;
     if (p.body.date && p.body.date < ist(now)) {
       delete c.pending;
@@ -208,12 +226,18 @@ export async function turn(c, input, pin, now = Date.now()) {
     return reply(opening[c.reason] || "slot");
   }
   const offer = (action, path, body, label) => {
+    if (restricted(action)) return handoff("Brand policy · " + action);
+    c.unclear = 0;
     c.pending = { action, path, body, label };
     log(c, "agent", label + " · " + say(c, "confirm"));
   };
   delete c.pending;
   const { slot, mentioned } = deliverySlot(s);
   // Remove only time-specific refusals before evaluating return intent.
+  if (/don.t (?:want to )?(?:pay|return|send it back)|do not (?:pay|return)|no (?:upi|prepaid)|online nahi|वापस मत|திருப்பி அனுப்பாதே/.test(s)) {
+    c.draft = {};
+    return reply(opening[c.reason] || "slot");
+  }
   const intent = s.replace(
     /(?:காலை|மதியம்|மாலை)\s+வேண்டாம்|(?:सुबह|दोपहर|शाम)\s+नहीं चाहिए|(?:subah|dopahar|sha+m)\s+nahi chahiye/gu,
     "",
@@ -240,18 +264,25 @@ export async function turn(c, input, pin, now = Date.now()) {
       say(c, "prepaid"),
     );
   const d = c.draft;
-  const offset = /day after tomorrow|parso|परस|நாளை மறுநாள்/.test(s)
+  const weekday = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"]
+    .findIndex(name => new RegExp("\\b"+name+"\\b").test(s));
+  const weekdayOffset = weekday < 0 ? null : (weekday - new Date(ist(now)).getUTCDay() + 7) % 7;
+  const offset = /day after tomorrow|parso|parsu|परस|நாளை மறுநாள்/.test(s)
     ? 2
-    : /tomorrow|tmrw|\bkal\b|कल|நாளை/.test(s)
+    : /tomorrow|tmrw|tmr|कल सुबह|\bkal\b|कल|நாளை/.test(s)
       ? 1
       : /today|aaj|आज|இன்று/.test(s)
         ? 0
         : /in 3 days/.test(s)
           ? 3
-          : null;
+          : weekdayOffset;
   const date =
     s.match(/\d{4}-\d\d-\d\d/)?.[0] ??
     (offset === null ? null : ist(now, offset));
+  if (/next week|अगले हफ्ते|agle hafte|அடுத்த வாரம்/.test(s)) {
+    delete d.date;
+    return reply("invalid");
+  }
   if (mentioned && !slot) delete d.slot;
   if (mentioned || date || /sunday|रविवार|ஞாயிறு/.test(s)) {
     if (date && d.date && date !== d.date && !slot) delete d.slot;
@@ -317,6 +348,16 @@ export async function turn(c, input, pin, now = Date.now()) {
       Object.values(body).join(", "),
     );
   }
+  const match = classify(s);
+  if (match) {
+    log(c,"system","Intent · "+match.label+" · similarity "+match.score.toFixed(2));
+    if (match.label==="prepaid") return offer("prepaid","payment-mode",{mode:"prepaid"},say(c,"prepaid"));
+    if (match.label==="rto") return offer("rto","rto",{reason:"Customer confirmed return"},say(c,"rto"));
+    if (match.label==="address") return reply("address");
+    return handoff(match.label==="human"?"Requested support":"Ambiguous intent");
+  }
+  c.unclear = (c.unclear || 0) + 1;
+  if (c.unclear >= 2) return handoff("Two unclear replies");
   c.outcome = "redirect";
   reply("policy");
   reply(opening[c.reason] || "slot");

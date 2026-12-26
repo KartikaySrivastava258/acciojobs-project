@@ -191,3 +191,53 @@ if (mock) {
     Date.now = realClock;
   }
 }
+
+if (mock) {
+  const session = crypto.randomUUID();
+  async function api(path, data = {}, status = 200) {
+    const response = await worker.fetch(new Request("https://local/api/" + path, {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({session,...data}),
+    }),env);
+    assert.equal(response.status,status,path);
+    return response.json();
+  }
+  const policy={tone:"warm",languages:["en","hinglish"],actions:["reattempt"]};
+  await api("policy",{brand:"boAt",policy});
+  const {id}=await api("demo",{index:2});
+  const chat = text => api("chat",{id,text});
+  const opened=await chat();
+  assert.match(opened.events[0].text,/Hello/);
+  assert.deepEqual(Object.keys(opened).sort(),["brand","events","lang","status"]);
+  const blocked=await chat("pay online");
+  assert.equal(blocked.status,"Desk");
+  assert.ok(blocked.events.every(e=>e.who!=="system"));
+  await api("action",{id,action:"take"});
+  await api("action",{id,action:"operator",text:"How can I help?"});
+  assert.equal((await chat()).events.at(-1).who,"operator");
+  const silent=await api("demo",{index:0});
+  const clock=Date.now, start=clock();
+  try {
+    Date.now=()=>start+16*60000;
+    await worker.scheduled({},env);
+    await worker.scheduled({},env);
+    assert.equal((await api("chat",silent)).events.length,2);
+    Date.now=()=>start+61*60000;
+    await worker.scheduled({},env);
+    assert.equal((await api("chat",silent)).status,"Desk");
+  } finally {Date.now=clock}
+  globalThis.fetch=async (url,opts)=>{
+    if(opts.method==="POST")return Response.json({ok:true});
+    const awb=new URL(url).searchParams.get("awb");
+    return Response.json({data:[{awb,ndr_id:awb,brand:"Synthetic",reason_code:"CUSTOMER_NOT_REACHABLE",customer:{phone:"0000000000"}}]});
+  };
+  const open=async awb=>(await post("",{awb,tms_api_key:"mock-consent"})).conversation_id;
+  const one=await open("TESTA"), two=await open("TESTB");
+  assert.equal((await api("chat",{id:one,text:"STOP"})).status,"Muted");
+  assert.equal((await api("chat",{id:two,text:"Monday evening"})).status,"Muted");
+  const three=await open("TESTC");
+  assert.deepEqual((await api("chat",{id:three})).events,[]);
+  const list=await api("list",{live:true,key:"mock-consent"});
+  assert.ok(list.every(row=>row.status==="Muted"&&!row.contact));
+  console.log("Passed customer view, policy, unattended reminder and cross-shipment STOP");
+}

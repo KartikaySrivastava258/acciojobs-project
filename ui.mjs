@@ -6,11 +6,19 @@ export const html = String.raw`<!doctype html>
 @media(max-width:900px){.grid{grid-template-columns:1fr 1.6fr}article:last-child{grid-column:1/-1;height:320px}#stats{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:620px){.grid{display:block}article{margin-bottom:12px}article:first-child{height:265px}#stats{gap:6px}.metric{padding:10px}.metric b{font-size:21px}header small{display:none}main{padding:16px 3%}h1{font-size:22px}button,select{padding:8px}.pad{padding:12px}}
 #lab{margin-top:18px;background:#133f37;color:white;padding:16px 20px;border-radius:14px;display:flex;align-items:center;gap:15px;flex-wrap:wrap}#lab[hidden]{display:none}#lab p{color:#c5dfd6;font-size:13px;margin-top:3px}#lab button{margin-left:auto;background:#caf875;color:#133f37;font-weight:650}#lab button:disabled{cursor:wait}#hint.verified{background:#d9f5de;color:#145c40;font-weight:600}
+#insights{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:15px;color:#315c50;font-size:13px}#insights a{background:#174f42;color:white;text-decoration:none;border-radius:9px;padding:10px 12px}#settings{width:420px}#settings label{display:block;padding:6px}#settings input{width:auto}fieldset{border:1px solid #e0e4dd;border-radius:12px;margin-top:12px}#insights [hidden]{display:none}#why{font-size:12px;color:#608377}#settings legend{font-weight:600}
 </style>
 <header><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="4"><path d="M3 10h19l-6-6M29 22H10l6 6"/></svg><b>Relay</b><small> / &nbsp; Last-mile operations</small><span class="push" id="mode">Demo</span><button id="new">＋ New case</button></header>
 <main><section><div><h1>Recovery desk</h1><p class="muted" id="subtitle">Simulated shipments · Try a customer reply below</p></div><button id="connect" class="push">Connect TMS</button></section>
 <div id="lab"><div><b>What if the courier system loses its reply?</b><p>Simulate a morning-to-evening correction and a dropped acknowledgement. Follow the retry in Decision trail.</p></div><button id="exercise">▶ Run retry demo</button></div>
 <p id="notice" role="status"></p><div id="stats"></div>
+<div id="insights"><span id="impact"></span><span id="why"></span><button class="push" id="sort">Prioritize cases</button><button id="configure">Brand rules</button><a id="customer" target="_blank" rel="noopener noreferrer">Open customer chat ↗</a></div>
+<dialog id="settings"><h2 id="policyTitle">Brand rules</h2><p class="muted">Changes apply to this brand in this workspace. STOP always applies.</p>
+<label>Opening tone <select id="tone"><option value="direct">Direct</option><option value="warm">Warm greeting</option></select></label>
+<fieldset id="allowed"><legend>Automated decisions</legend></fieldset>
+<fieldset id="languages"><legend>Supported languages</legend></fieldset>
+<p id="ruleError" role="status"></p>
+<button class="go" id="savePolicy">Save rules</button><button onclick="this.closest('dialog').close()">Cancel</button></dialog>
 <div class="grid"><article><div class="pad"><div class="row"><h2>Shipments</h2><select class="push" id="filter"><option value="">All states</option><option>Needs operator</option><option>Waiting</option><option>Active</option><option>Desk</option><option>Review</option><option>Synced</option><option>Closed</option><option>Muted</option></select></div><input id="search" placeholder="Find AWB, brand or reason" style="margin-top:12px" aria-label="Find shipment"></div><div id="queue" class="scroll"></div></article>
 <article><div class="pad row"><div id="who"></div><button class="push" id="take">Take over</button><button id="release" hidden>Return to queue</button></div><div id="chat" class="scroll"></div><div id="quick"></div><form id="send"><select id="role" aria-label="Send as"><option value="message">Customer</option><option value="operator">Operator</option></select><input id="msg" required maxlength="750" placeholder="Type a reply…" aria-label="Reply"><button class="go">Send</button></form></article>
 <article><div class="pad"><h2>Decision trail</h2><small>Consent and delivery events · IST</small></div><div id="hint"></div><div class="scroll" id="events"></div></article></div>
@@ -29,14 +37,52 @@ if(r.status===422)throw Error('Message blocked. Check for prohibited offers.')
 if(!r.ok)throw Error(r.status===503?'Write unverified. Review the receipt.':'Request failed ('+r.status+'). Check the connection and try again.')
 return r.json()
 }
+let ranked=false,editing
+const actions={reattempt:'Reschedule',address_update:'Correct address',rto:'Return to sender',prepaid:'Switch to prepaid'}
+const languages={en:'English',hinglish:'Hinglish',hi:'हिन्दी',ta:'தமிழ்'}
+function choices(group,map,selected){
+ const box=$(group)
+ box.querySelectorAll('label').forEach(x=>x.remove())
+ for(const [value,name] of Object.entries(map)){
+  const label=document.createElement('label'),input=document.createElement('input')
+  input.type='checkbox';input.value=value;input.checked=!selected||selected.includes(value)
+  label.append(input,document.createTextNode(' '+name));box.append(label)
+ }
+}
+$('configure').onclick=async()=>{
+ const row=rows.find(x=>x.id===id)
+ if(!row)return
+ editing=row.brand
+ try{
+ const {policy}=await api('policy',{brand:editing})
+ $('policyTitle').textContent=editing+' · Brand rules'
+ $('tone').value=policy?.tone||'direct'
+ choices('allowed',actions,policy?.actions);choices('languages',languages,policy?.languages)
+ $('ruleError').textContent='';$('settings').showModal()
+ }catch(e){$('notice').textContent=e.message}
+}
+$('savePolicy').onclick=async()=>{
+ const selected=k=>Array.from($(k).querySelectorAll('input:checked'),i=>i.value)
+ const policy={tone:$('tone').value,actions:selected('allowed'),languages:selected('languages')}
+ if(!policy.languages.length){$('ruleError').textContent='Choose at least one language.';return}
+ try{await api('policy',{brand:editing,policy});$('settings').close();$('notice').textContent='Rules saved for '+editing}
+ catch(e){$('ruleError').textContent=e.message}
+}
+$('sort').onclick=()=>{ranked=!ranked;$('sort').textContent=ranked?'Newest first':'Prioritize cases';render()}
 function render(){
 const c=rows.find(x=>x.id===id)
 const done=rows.filter(x=>x.resolution),dur=done.map(x=>x.resolution.at-x.created).sort((a,b)=>a-b)
 rescued=done.filter(x=>['reattempt','address_update','prepaid'].includes(x.resolution.action)).length
 $('stats').innerHTML=[['Opened',rows.length],['Needs operator',rows.filter(x=>x.needsOperator).length],['Contacted',rows.filter(x=>x.contacted).length],['Rescued',Math.round(100*rescued/(rows.length||1))+'%'],['Resolved',done.length],['Median time',dur.length?Math.round((dur[Math.floor(dur.length/2)]+dur[Math.floor((dur.length-1)/2)])/2000)+'s':'—']].map(([k,v])=>'<div class="metric"><small>'+k+'</small><b>'+v+'</b></div>').join('')
 $('cost').oninput()
+$('customer').hidden=!c
+if(c)$('customer').href='/chat#'+c.id
+$('configure').disabled=!c
+$('impact').textContent=rescued+' provisional rescues · ₹'+(150*rescued).toLocaleString('en-IN')+'–'+(200*rescued).toLocaleString('en-IN')+' potential freight if all prevent returns'
+$('why').textContent=rows.filter(x=>x.retry).length+' unverified writes · '+done.filter(x=>x.resolution.action==='rto').length+' returns'
 const shown=rows.filter(x=>(!$('filter').value||x.status===$('filter').value||$('filter').value==='Needs operator'&&x.needsOperator)&&[x.awb,x.brand,title(x)].join(' ').toLowerCase().includes($('search').value.toLowerCase()))
-$('queue').innerHTML=shown.map(x=>'<button data-id="'+x.id+'" class="'+(id===x.id?'on':'')+'"><div class="row"><b>'+esc(x.brand)+'</b><span class="badge push '+x.status+'">'+x.status+'</span></div>'+esc(title(x))+'<br><small>'+esc(x.awb)+' · '+esc(x.lang)+'</small></button>').join('')||'<p class="pad">No matching cases</p>'
+if(ranked)shown.sort((a,b)=>b.priority.score-a.priority.score||a.created-b.created)
+$('queue').innerHTML=shown.map(x=>'<button data-id="'+x.id+'" class="'+(id===x.id?'on':'')+'"><div class="row"><b>'+esc(x.brand)+'</b><span class="badge push '+x.status+'">'+x.status+'</span></div>'+esc(title(x))+'<br><small>'+esc(x.awb)+' · '+esc(x.lang)+' · '+esc(x.priority.reason)+'</small></button>').join('')||'<p class="pad">No matching cases</p>'
 $('release').hidden=!c?.mine
 $('take').disabled=!c||c.retry||(c.assigned&&!c.mine)||!['Waiting','Active','Desk','Review'].includes(c.status)
 $('take').textContent=c?.mine?'Resume agent':c?.assigned?'In use':'Take over'
