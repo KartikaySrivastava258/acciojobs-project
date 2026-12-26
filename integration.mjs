@@ -146,3 +146,48 @@ if (mock) {
     Date.now = clock;
   }
 }
+
+if (mock) {
+  const api = "https://local/api/eval/conversations";
+  const request = (path, body, config = env) => worker.fetch(new Request(api + path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }), config);
+  const disabled = { ...env, ENABLE_EVAL: "0" };
+  assert.equal((await request("", {}, disabled)).status, 404);
+  assert.equal((await request("/" + "0".repeat(64) + "/messages", {text:"yes"}, disabled)).status, 404);
+  const attempts = [];
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === "GET") return Response.json({
+      data: [{ awb: "TEST03", ndr_id: "N3", brand: "Example", reason_code: "CUSTOMER_NOT_REACHABLE" }],
+    });
+    attempts.push({ url, key: opts.headers["Idempotency-Key"], payload: JSON.parse(opts.body) });
+    if (attempts.length === 1) throw Error("lost after acceptance");
+    return Response.json({ ok: true });
+  };
+  const realClock = Date.now;
+  let now = Date.parse("2026-12-26T05:00:00Z");
+  try {
+    Date.now = () => (now += 3000);
+    const start = await post("", { awb: "TEST03", tms_api_key: "mock-release" });
+    const path = "/" + start.conversation_id + "/messages";
+    const send = text => post(path, { text });
+    assert.equal(typeof start.messages[0].text, "string");
+    await send("tomorrow evening");
+    await send("yes");
+    await send("day after tomorrow morning");
+    await send("Subah nahi, shaam ko");
+    assert.equal(attempts.length, 0);
+    assert.ok((await send("Haan sahi hai")).messages.length);
+    assert.deepEqual(await send("yes"), { messages: [] });
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts[0].key);
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert.ok(attempts[0].url.endsWith("/shipments/TEST03/reattempt"));
+    assert.equal(attempts[0].payload.date, "2026-12-28");
+    assert.equal(attempts[0].payload.slot, "evening");
+    console.log("Passed eval flag and cross-language booking with a lost acknowledgement");
+  } finally {
+    Date.now = realClock;
+  }
+}

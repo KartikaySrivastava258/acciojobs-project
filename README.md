@@ -1,6 +1,6 @@
 # Relay — last-mile recovery desk
 
-[Open the pilot](https://relay-ndr-desk.skippingmanatee2.chatgpt.site) · [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md)
+[Open the pilot](https://relay-ndr-desk.skippingmanatee2.chatgpt.site) · [Walkthrough](docs/walkthrough.md) · [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md)
 
 Start with **Run retry demo** for the guided example. For a manual test, open a fresh unreachable case and try **the suggested morning slot**, then **evening**, then **Yes**. Watch the proposed slot change before authorization. The demo transport records a write, drops its acknowledgement, then deduplicates the retry by key. Compare the two attempts in Decision trail. Start a new case for STOP or human takeover. In takeover, switch the composer between Customer and Operator.
 
@@ -50,3 +50,5 @@ Dec 24 (ops follow-up) — OpenAI Codex added exclusive browser-session takeover
 Dec 25 — OpenAI Codex separated delivery metrics from opt-out status and added Return to queue. An operator can release a case immediately while automation stays paused. A released or expired claim returns to Needs operator until reclaimed. Tests cover ownership expiry, stale replies, muted cases and historical acceptance events. The dashboard counts accepted returns as resolved, excludes them from provisional rescues, and retains the original decision time after STOP. Opt-out alone adds no resolution.
 
 Dec 25 (demo follow-up) — OpenAI Codex added Run retry demo and a Saturday regression test. The button creates a synthetic case and submits three simulated customer turns through the ordinary case handler. It skips Sunday, replaces the morning proposal with evening in Hinglish, confirms and drops the first acknowledgement. Inspect Decision trail for two attempts sharing one key. This exercise never writes to a real tenant. It contributes to the current browser's demo metrics only.
+
+Dec 26 — OpenAI Codex added a release check, a mock evaluator regression covering a rejected Sunday and a lost acknowledgement, and an interview walkthrough. Run `node release-check.mjs` for offline checks. Pass the supplied JSONL path for strict replay and add `--live` for an isolated public demo exercise. The release script ignores TEST_TMS_KEY and TEST_AWB. Running integration.mjs directly still supports the explicit sandbox mode described above.

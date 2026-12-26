@@ -52,3 +52,13 @@ for (const {
   else console.log(conversation_id, "fields");
 }
 console.log({ actions, exact, total: rows.length });
+
+// Keep exploratory subsets usable. Release QA must see the entire pilot pack.
+if (process.argv.includes("--strict")) {
+  const ids = new Set(rows.map(row => row.conversation_id));
+  if (rows.length !== 300 || ids.size !== 300 || ids.has(undefined) ||
+      actions !== rows.length || exact !== rows.length) {
+    console.error("Release replay requires 300 unique cases and all checks passing.");
+    process.exitCode = 1;
+  }
+}
