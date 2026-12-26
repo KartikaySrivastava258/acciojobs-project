@@ -37,7 +37,7 @@ The integration test uses in-memory SQLite and a fake TMS by default. Setting bo
 - Select **Open customer chat** to open the private, shipment-specific chat in another tab. Its fragment is a bearer capability. Share only with the intended test participant. It exposes chat messages and status, never the operator trail or tenant key. Listen uses an installed offline voice if available.
 - **Brand rules** sets the welcome tone, permitted actions and supported languages for that workspace. Changes apply at proposal and confirmation. Disabled actions route to a person. **Prioritize cases** uses transparent urgency rules. Pending write checks rank ahead of unclaimed handoffs and aging cases. Potential freight is an upper-bound scenario, never booked savings.
 - STOP suppresses other cases in the same tenant using a secret-derived digest of the last ten phone digits. This applies to new cases with usable Indian phone numbers. Older records without that identifier and shipments with no number only support case-level opt-out. No telephone number is persisted in the contact index.
-- Local trigram matching handles paraphrases and routes ambiguous requests to the desk. It can miss unfamiliar language. Staff identity is simulated by browser session. No external LLM sees the transcript. Courier delivery confirmation still requires downstream reconciliation.
+- Local trigram matching handles paraphrases and routes ambiguous requests to the desk. It can miss unfamiliar language. Staff identity is simulated by browser session. No external LLM sees the transcript. While a connected desk is visible, one outstanding correction is checked every 20 seconds. Only an exact AWB match with DELIVERED counts as verified. The sandbox may never advance a shipment to this state.
 
 ## Operations and deployment
 
@@ -63,3 +63,7 @@ Dec 26 — OpenAI Codex added a release check, a mock evaluator regression cover
 
 
 Dec 26 (pilot update) — OpenAI Codex implemented and tested private chat, scheduled due work, scoped suppression, brand rules, intent similarity, urgency sorting, cost scenarios and a test-only voice adapter. Voice transport tests use mocks. The supplied conversations remain a development benchmark.
+
+The public pilot uses the GitHub Actions workflow in .github/workflows/reminders.yml to request a due-work sweep every five minutes. Scheduled execution depends on Actions availability and may be delayed. Each invocation is bounded. Use the native cron trigger instead when self-hosting on Workers.
+
+Dec 26 (verification follow-up) — OpenAI Codex added read-only delivery reconciliation, a separate verified-delivery count and tests covering a mismatched shipment. No external model receives personal data.

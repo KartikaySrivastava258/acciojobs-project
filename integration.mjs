@@ -241,3 +241,29 @@ if (mock) {
   assert.ok(list.every(row=>row.status==="Muted"&&!row.contact));
   console.log("Passed customer view, policy, unattended reminder and cross-shipment STOP");
 }
+
+if(mock){
+  const session=crypto.randomUUID();
+  const realTime=Date.now;
+  let now=realTime()+1000000;
+  try {
+    Date.now=()=>now+=3000;
+    let state="REATTEMPT_SCHEDULED", awb="TEST01";
+    globalThis.fetch=async(url,init)=>{
+      assert.equal(init.method,"GET");
+      assert.ok(url.endsWith("/shipments/TEST01"));
+      return Response.json({awb,status:state});
+    };
+    const verify=()=>worker.fetch(new Request("https://local/api/action",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({session,key:"mock",live:true,id:c.conversation_id,action:"verify"}),
+    }),env);
+    assert.deepEqual(await (await verify()).json(),{verified:false});
+    now+=61000;
+    state="DELIVERED";awb="OTHER";
+    assert.equal((await verify()).status,502);
+    now+=61000;awb="TEST01";
+    assert.deepEqual(await (await verify()).json(),{verified:true});
+    console.log("Passed delivery reconciliation and mismatched shipment rejection");
+  }finally{Date.now=realTime}
+}

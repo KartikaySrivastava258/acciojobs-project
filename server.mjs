@@ -240,6 +240,31 @@ async function route(req, env) {
       if (!r.meta.changes) throw Error("Lock");
     }
     const t = client(c.key, db, (msg) => log(c, "system", msg));
+    if (action==="verify") {
+      const resolution=deliveryResolution(c);
+      if(!c.key || c.write || !resolution || resolution.action==="rto") {
+        await save(true);
+        return fail(409);
+      }
+      if(c.checkedAt && Date.now()-c.checkedAt<60000) {
+        await save(true);
+        return json({verified:c.deliveredAt!=null});
+      }
+      c.checkedAt=Date.now();
+      try {
+        const snapshot=await client(c.key,db).call("shipments/"+encodeURIComponent(c.awb));
+        if(snapshot.awb!==c.awb || typeof snapshot.status!=="string") throw Error("Mismatch");
+        if(snapshot.status==="DELIVERED" && !c.deliveredAt) {
+          c.deliveredAt=Date.now();
+          log(c,"system","TMS verified delivery");
+        }
+        await save(true);
+        return json({verified:!!c.deliveredAt});
+      } catch {
+        await save(true);
+        return fail(502);
+      }
+    }
     try {
       const text = typeof input === "string" ? input.trim() : "";
       if (action==="message" && isStop(text) && c.contact) await put(c.contact,"1");
@@ -403,7 +428,7 @@ async function route(req, env) {
   }
   if (
     path === "/api/action" &&
-    ["message", "operator", "take", "release", "resume", "retry"].includes(b.action)
+    ["message", "operator", "take", "release", "resume", "retry", "verify"].includes(b.action)
   )
     return change(b.id, b.action);
   return fail(404);

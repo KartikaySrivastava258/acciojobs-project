@@ -22,7 +22,7 @@ export const html = String.raw`<!doctype html>
 <div class="grid"><article><div class="pad"><div class="row"><h2>Shipments</h2><select class="push" id="filter"><option value="">All states</option><option>Needs operator</option><option>Waiting</option><option>Active</option><option>Desk</option><option>Review</option><option>Synced</option><option>Closed</option><option>Muted</option></select></div><input id="search" placeholder="Find AWB, brand or reason" style="margin-top:12px" aria-label="Find shipment"></div><div id="queue" class="scroll"></div></article>
 <article><div class="pad row"><div id="who"></div><button class="push" id="take">Take over</button><button id="release" hidden>Return to queue</button></div><div id="chat" class="scroll"></div><div id="quick"></div><form id="send"><select id="role" aria-label="Send as"><option value="message">Customer</option><option value="operator">Operator</option></select><input id="msg" required maxlength="750" placeholder="Type a reply…" aria-label="Reply"><button class="go">Send</button></form></article>
 <article><div class="pad"><h2>Decision trail</h2><small>Consent and delivery events · IST</small></div><div id="hint"></div><div class="scroll" id="events"></div></article></div>
-<footer class="muted">Rescued = accepted corrective writes / shipments. Delivery is still unverified. Median uses chat creation to accepted delivery decision. STOP preserves earlier decisions. &nbsp; <label>Spend ₹ <input id="cost" type="number" min="0" placeholder="Total" style="width:90px"></label> <span id="unit"></span></footer></main>
+<footer class="muted">Rescued = accepted corrective writes / shipments. Verified deliveries require a separate TMS DELIVERED status. Median uses chat creation to accepted delivery decision. STOP preserves earlier decisions. &nbsp; <label>Spend ₹ <input id="cost" type="number" min="0" placeholder="Total" style="width:90px"></label> <span id="unit"></span></footer></main>
 <dialog id="dlg"><h2>Simulate a failed delivery</h2><div id="options"></div><button onclick="this.closest('dialog').close()">Close</button></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -79,7 +79,7 @@ $('customer').hidden=!c
 if(c)$('customer').href='/chat#'+c.id
 $('configure').disabled=!c
 $('impact').textContent=rescued+' provisional rescues · ₹'+(150*rescued).toLocaleString('en-IN')+'–'+(200*rescued).toLocaleString('en-IN')+' potential freight if all prevent returns'
-$('why').textContent=rows.filter(x=>x.retry).length+' unverified writes · '+done.filter(x=>x.resolution.action==='rto').length+' returns'
+$('why').textContent=rows.filter(x=>x.retry).length+' unverified writes · '+done.filter(x=>x.resolution.action==='rto').length+' returns · '+done.filter(x=>x.deliveredAt).length+' verified deliveries'
 const shown=rows.filter(x=>(!$('filter').value||x.status===$('filter').value||$('filter').value==='Needs operator'&&x.needsOperator)&&[x.awb,x.brand,title(x)].join(' ').toLowerCase().includes($('search').value.toLowerCase()))
 if(ranked)shown.sort((a,b)=>b.priority.score-a.priority.score||a.created-b.created)
 $('queue').innerHTML=shown.map(x=>'<button data-id="'+x.id+'" class="'+(id===x.id?'on':'')+'"><div class="row"><b>'+esc(x.brand)+'</b><span class="badge push '+x.status+'">'+x.status+'</span></div>'+esc(title(x))+'<br><small>'+esc(x.awb)+' · '+esc(x.lang)+' · '+esc(x.priority.reason)+'</small></button>').join('')||'<p class="pad">No matching cases</p>'
@@ -137,4 +137,14 @@ run(async()=>{
 })
 setInterval(()=>{if(!document.hidden)run()},7000)
 setInterval(()=>{if(key&&!document.hidden&&!busy)$('new').click()},30000)
+// One status read per interval, oldest check first. Never count an
+// accepted correction as proof that the courier delivered it.
+setInterval(async()=>{
+ if(!key||document.hidden||busy)return
+ const next=rows.filter(x=>x.resolution&&x.resolution.action!=='rto'&&!x.deliveredAt&&!x.retry&&Date.now()-(x.checkedAt||0)>60000)
+   .sort((a,b)=>(a.checkedAt||0)-(b.checkedAt||0))[0]
+ if(!next)return
+ try{await api('action',{id:next.id,action:'verify'})}
+ catch{$('notice').textContent='Delivery check pending. Will retry automatically.'}
+},20000)
 </script></html>`;
