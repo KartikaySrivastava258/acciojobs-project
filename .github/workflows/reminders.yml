@@ -1,0 +1,19 @@
+name: Process due Relay reminders
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: relay-reminders
+  cancel-in-progress: false
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Process due work only
+        run: |
+          curl --fail --silent --show-error --max-time 60 \
+            -H 'Content-Type: application/json' --data '{}' \
+            https://relay-ndr-desk.skippingmanatee2.chatgpt.site/api/sweep
