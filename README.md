@@ -67,3 +67,5 @@ Dec 26 (pilot update) — OpenAI Codex implemented and tested private chat, sche
 The public pilot uses the GitHub Actions workflow in .github/workflows/reminders.yml to request a due-work sweep every five minutes. Scheduled execution depends on Actions availability and may be delayed. Each invocation is bounded. Use the native cron trigger instead when self-hosting on Workers.
 
 Dec 26 (verification follow-up) — OpenAI Codex added read-only delivery reconciliation, a separate verified-delivery count and tests covering a mismatched shipment. No external model receives personal data.
+
+Dec 26 (hosted QA) — OpenAI Codex reproduced a list failure during the public smoke test. The desk now queries suppression IDs in batches of up to 80 contacts present in the loaded cases and skips that query for empty or contact-free queues. Errors identify the failed stage without returning personal information.

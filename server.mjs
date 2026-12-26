@@ -387,35 +387,48 @@ async function route(req, env) {
     return json({ messages: replies(c, n) }, c.write ? 503 : 200);
   }
   if (path === "/api/list") {
-    const due = await sql(
-      "SELECT id FROM desk WHERE scope=? AND due<=? LIMIT 5",
-      scope,
-      Date.now(),
-    ).all();
-    for (const x of due.results) await change(x.id, "tick");
-    const rows = await sql(
-      "SELECT id,body FROM desk WHERE scope=? ORDER BY rowid DESC LIMIT 2000",
-      scope,
-    ).all();
-    const stops = new Set((await sql("SELECT id FROM registry WHERE id LIKE ?", "stop:"+scope+":%").all()).results.map(r=>r.id));
-    return json(
-      await Promise.all(
-        rows.results.map(async (row) => {
-          const { key, write, owner, ownerUntil, contact, ...c } = await v.open(row.body);
-          if(stops.has(contact)) {c.status="Muted";delete c.pending}
-          const assigned = c.status === "Desk" && ownerUntil > Date.now();
-          const projected = {
-            ...c,
-            resolution: deliveryResolution(c),
-            retry: !!write,
-            assigned,
-            mine: assigned && owner === b.session,
-            needsOperator: ["Desk", "Review"].includes(c.status) && !assigned && !write,
-          };
-          return {...projected,priority:priority(projected)};
-        }),
-      ),
-    );
+    let stage = "due";
+    try {
+      const due = await sql(
+        "SELECT id FROM desk WHERE scope=? AND due<=? LIMIT 5",
+        scope, Date.now(),
+      ).all();
+      for (const x of due.results) await change(x.id, "tick");
+      stage = "queue";
+      const rows = await sql(
+        "SELECT id,body FROM desk WHERE scope=? ORDER BY rowid DESC LIMIT 2000",
+        scope,
+      ).all();
+      stage = "decode";
+      const cases = await Promise.all(rows.results.map(row => v.open(row.body)));
+      // Query only contacts represented on this desk. Demo and legacy
+      // cases without a contact never need a suppression query.
+      stage = "consent";
+      const stops = new Set();
+      const contacts = [...new Set(cases.map(c => c.contact).filter(Boolean))];
+      for (let i=0; i<contacts.length; i+=80) {
+        const batch=contacts.slice(i,i+80);
+        const found=await sql("SELECT id FROM registry WHERE id IN ("+
+          batch.map(()=>"?").join(",")+")", ...batch).all();
+        for(const r of found.results) stops.add(r.id);
+      }
+      stage = "projection";
+      return json(cases.map(({key, write, owner, ownerUntil, contact, ...c}) => {
+        if (stops.has(contact)) {
+          c.status="Muted";
+          delete c.pending;
+        }
+        const assigned = c.status === "Desk" && ownerUntil > Date.now();
+        const projected = {
+          ...c, resolution: deliveryResolution(c), retry: !!write,
+          assigned, mine: assigned && owner === b.session,
+          needsOperator: ["Desk", "Review"].includes(c.status) && !assigned && !write,
+        };
+        return {...projected,priority:priority(projected)};
+      }));
+    } catch {
+      return json({error:"Desk unavailable",stage},502);
+    }
   }
   const m = path.match(
     /^\/api\/eval\/conversations\/([a-f0-9]{64})\/messages$/,
